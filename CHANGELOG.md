@@ -1,3 +1,14 @@
+## Version 1.13.0
+
+### Features
+
+- **makerkits:** Viewfinder kit, typhon's camera preview with a low-battery banner and LED
+- **battery:** load calibration and a shorter Battery care report
+
+### Fixes
+
+- **cli:** pass mouse events through the input filter
+
 ## Version 1.12.0
 
 ### Features

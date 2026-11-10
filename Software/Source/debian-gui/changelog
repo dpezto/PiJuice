@@ -1,3 +1,9 @@
+pijuice-gui (1.13.0) unstable; urgency=low
+
+  * No changes in this package; released with pijuice-base 1.13.0.
+
+ -- Dai López <dpezto@gmail.com>  Tue, 10 Nov 2026 17:17:51 -0600
+
 pijuice-gui (1.12.0) unstable; urgency=low
 
   * firmware: semver 1.7.0 reported through a new 0xFC command; hosts compare

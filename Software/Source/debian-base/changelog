@@ -1,3 +1,12 @@
+pijuice-base (1.13.0) unstable; urgency=low
+
+  * makerkits: Viewfinder kit, typhon's camera preview with a low-battery
+    banner and LED
+  * cli: pass mouse events through the input filter
+  * battery: load calibration and a shorter Battery care report
+
+ -- Dai López <dpezto@gmail.com>  Tue, 10 Nov 2026 17:17:51 -0600
+
 pijuice-base (1.12.0) unstable; urgency=low
 
   * build: release.sh reports git-cliff errors and writes a tidy CHANGELOG
