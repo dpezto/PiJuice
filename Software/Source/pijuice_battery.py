@@ -230,8 +230,9 @@ def history_report(path=HISTORY_PATH):
                 health, capacity, len(samples), '' if len(samples) == 1 else 's')
         else:
             # ponytail: sessions approximate runs (a run also breaks on bad load readings); hint only
-            measured = [s['mah'] * 100 / (s['start_soc'] - s['end_soc']) for s in sessions
-                        if s['start_soc'] - s['end_soc'] >= QUALIFY_SPAN and s.get('mah')]
+            measured = [m for m in (s['mah'] * 100 / (s['start_soc'] - s['end_soc']) for s in sessions
+                                    if s['start_soc'] - s['end_soc'] >= QUALIFY_SPAN and s.get('mah'))
+                        if design and not 0.1 * design <= m <= 1.5 * design]
             capacity_line = ('Capacity health: no valid estimate. Long discharges measured ~%s mAh, '
                              'outside 10–150%% of the %s mAh profile: check the profile capacity.' % (
                                  '/'.join('%.0f' % m for m in measured), design) if measured and design else

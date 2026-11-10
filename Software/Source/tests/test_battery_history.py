@@ -202,6 +202,9 @@ class HistoryTests(unittest.TestCase):
         mah = self.history.state['sessions'][-1]['mah']
         self.sample(20, POWERED, load_scale=0.5)
         self.assertAlmostEqual(self.history.state['sessions'][-1]['mah'], mah / 2)
+        self.history.save(1700000000 + self.tick)
+        with patch('pijuice_battery.time.time', return_value=1700000000 + self.tick):
+            self.assertIn('learning', history_report(self.path)['text'])  # rescaled: no longer outside
         for t in range(0, 2881, 5): self.sample(80 - 60 * t / 2880, io_ma=1080, load_scale=0.5)
         self.sample(20, POWERED, load_scale=0.5)
         self.assertAlmostEqual(self.history.state['samples'][0]['capacity_mah'], 1000)
