@@ -331,8 +331,15 @@ of the System Task switch:
 - This is a **rough estimate**, affected by load sensing, converter losses,
   unmeasured board consumption, temperature, and charge-gauge accuracy. It is not
   a laboratory capacity measurement. No health percentage is shown before a
-  qualifying session; the UI displays learning progress and the last estimate
-  date. Tracking never forces discharge or changes the charge limit.
+  qualifying session; estimates outside 10–150% of the configured capacity are
+  rejected and named in the UI. Tracking never forces discharge or changes the
+  charge limit.
+- The GPIO load reading on battery can read high. Calibrate it with
+  `"battery_tracking": {"load_scale": 0.47}` (0.1–2, default 1) in
+  `/var/lib/pijuice/pijuice_config.JSON`, e.g. labelled capacity divided by the
+  rejected estimates. Recorded sessions are rescaled when it changes. Deriving it
+  from a discharge assumes the charge gauge is right, so health starts near 100%
+  and later readings show wear relative to that day.
 - History is saved atomically in `/var/lib/pijuice/battery_history.json` when a
   session starts or ends, on a new estimate and at graceful shutdown; otherwise
   every 5 minutes on battery and 30 on mains, to spare the SD card. Abrupt power

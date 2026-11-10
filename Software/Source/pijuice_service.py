@@ -624,7 +624,8 @@ class PiJuiceService(object):
         return report
 
     def reset_battery_history(self):
-        return self.save_section('battery_tracking', {'reset_token': str(uuid.uuid4())})
+        tracking = load_config(self.config_path).get('battery_tracking', {})
+        return self.save_section('battery_tracking', dict(tracking, reset_token=str(uuid.uuid4())))
 
     def get_charge_policy(self):
         return charge_policy(load_config(self.config_path).get('battery_management', {}))

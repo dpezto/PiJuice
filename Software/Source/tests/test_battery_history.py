@@ -185,6 +185,27 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(self.history.state['sessions'][-1]['reason'], 'interrupted')
         self.assertEqual(self.history.state['sessions'][-1]['end'], last)
 
+    def test_out_of_range_discharge_explains_missing_estimate(self):
+        for t in range(0, 2881, 5): self.sample(80 - 60 * t / 2880, io_ma=1200)  # ~2.2x profile
+        self.sample(20, POWERED)
+        self.assertEqual(self.history.state['samples'], [])
+        self.history.save(1700000000 + self.tick)
+        with patch('pijuice_battery.time.time', return_value=1700000000 + self.tick):
+            text = history_report(self.path)['text']
+        self.assertIn('outside 10–150% of the 1000 mAh profile', text)
+        self.assertNotIn('learning', text)
+
+    def test_load_scale_calibrates_estimate_and_rescales_sessions(self):
+        for t in range(0, 2881, 5): self.sample(80 - 60 * t / 2880, io_ma=1080)  # reads 2x high
+        self.sample(20, POWERED)
+        self.assertEqual(self.history.state['samples'], [])       # 2000 mAh > 150% of 1000
+        mah = self.history.state['sessions'][-1]['mah']
+        self.sample(20, POWERED, load_scale=0.5)
+        self.assertAlmostEqual(self.history.state['sessions'][-1]['mah'], mah / 2)
+        for t in range(0, 2881, 5): self.sample(80 - 60 * t / 2880, io_ma=1080, load_scale=0.5)
+        self.sample(20, POWERED, load_scale=0.5)
+        self.assertAlmostEqual(self.history.state['samples'][0]['capacity_mah'], 1000)
+
     def test_report_shows_sessions(self):
         for soc in range(80, 69, -1): self.sample(soc, step=20)
         self.sample(70, POWERED)

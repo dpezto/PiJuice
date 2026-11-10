@@ -2757,19 +2757,13 @@ class BatteryCareTab:
 
     def main(self, *_args):
         report = service.get_battery_report()
-        profile = report.get("profile") or {}
-        if not isinstance(profile, dict):
-            profile = {}
         rows = [urwid.Text(("title", "BATTERY CARE")), urwid.Divider(),
                 urwid.Text(("ok" if report["condition"] == "No battery faults reported" else "warning", report["condition"])),
                 urwid.Text("Charge: %s%% · %s" % (report.get("charge", "?"), readable((report.get("status") or {}).get("battery", "UNKNOWN")))),
                 urwid.Text("Temperature: %s °C" % report["temperature"] if report["temperature"] is not None else "Temperature: unavailable"),
-                urwid.Text("Configured capacity: %s mAh (profile value)" % report['design_capacity'] if report['design_capacity'] else "Configured capacity: unknown"),
-                urwid.Text("Profile charging limits: %s mA · %s mV" % (profile.get("chargeCurrent", "?"), profile.get("regulationVoltage", "?"))),
-                urwid.Text(("muted", report["health"])), urwid.Divider(),
+                urwid.Text(report["health"]), urwid.Divider(),
                 attrmap(urwid.CheckBox("80% charge limit (changes immediately)", self.current_config["enabled"], on_state_change=self._toggle_limit)),
-                urwid.Text("Pauses at 80%; resumes at 75%. Requires the Pi and background service to be running. Does not discharge a battery already above 80%."),
-                urwid.Text(("muted", "Leave off for maximum backup runtime. Normal charging is restored on service shutdown when the limiter owns the pause.")),
+                urwid.Text(("muted", "Pauses at 80%, resumes at 75% while the service runs. Off = maximum backup runtime.")),
                 urwid.Divider(), attrmap(ActionButton("New battery / reset tracking…", on_press=self._ask_reset)),
                 attrmap(ActionButton("Refresh readings", on_press=self.main)),
                 attrmap(ActionButton("Back", on_press=main_menu))]

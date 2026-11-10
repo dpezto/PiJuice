@@ -225,21 +225,27 @@ def history_report(path=HISTORY_PATH):
         updated = state.get('updated', 0)
         active = 0 <= time.time() - updated <= ACTIVE_S
         sessions = state.get('sessions', [])
-        lines = ['Equivalent cycles: %.2f estimated since %s' % (state['cycles'], _clock(state['started'])),
-                 ('Capacity health: ~%.0f%% (~%.0f mAh; %d qualifying discharge%s)' %
-                  (health, capacity, len(samples), '' if len(samples) == 1 else 's')) if health is not None
-                 else 'Capacity health: learning — needs one uninterrupted discharge of %d points or more (e.g. 75%% → 25%%).' % QUALIFY_SPAN,
-                 'Tracking: ' + (state.get('status', 'Collecting readings') if active else 'Paused — background service has not updated recently.')]
+        if health is not None:
+            capacity_line = 'Capacity health: ~%.0f%% (~%.0f mAh from %d discharge%s; rough estimate)' % (
+                health, capacity, len(samples), '' if len(samples) == 1 else 's')
+        else:
+            # ponytail: sessions approximate runs (a run also breaks on bad load readings); hint only
+            measured = [s['mah'] * 100 / (s['start_soc'] - s['end_soc']) for s in sessions
+                        if s['start_soc'] - s['end_soc'] >= QUALIFY_SPAN and s.get('mah')]
+            capacity_line = ('Capacity health: no valid estimate. Long discharges measured ~%s mAh, '
+                             'outside 10–150%% of the %s mAh profile: check the profile capacity.' % (
+                                 '/'.join('%.0f' % m for m in measured), design) if measured and design else
+                             'Capacity health: learning (needs one discharge of %d+ points, e.g. 75%% → 25%%).' % QUALIFY_SPAN)
+        lines = ['Cycles: %.2f equivalent since %s' % (state['cycles'], _clock(state['started'], '%Y-%m-%d')),
+                 capacity_line]
+        if not active:
+            lines.append('Tracking: Paused — background service has not updated recently.')
         open_session = state.get('session')
         if open_session and active:
-            lines.append('On battery since %s (%.0f%% → %.0f%% at last save)' % (
+            lines.append('On battery since %s (%.0f%% → %.0f%%)' % (
                 _clock(open_session['start']), open_session['start_soc'], open_session['end_soc']))
-        if sessions:
-            lines.append('Recent battery sessions:')
-            lines.extend('  ' + session_text(s) for s in reversed(sessions[-3:]))
-        lines.append('Cycles cover observed use only. Health is a rough output-load estimate using 90% conversion efficiency; charge-gauge and load errors affect it.')
-        if state.get('last_estimate'):
-            lines.append('Last capacity estimate: ' + _clock(state['last_estimate']))
+        elif sessions:
+            lines.append('Last session: ' + session_text(sessions[-1]))
         return {'cycles': state['cycles'], 'capacity_mah': capacity, 'health_percent': health,
                 'samples': len(samples), 'started': state['started'], 'active': active,
                 'sessions': sessions, 'session': open_session, 'text': '\n'.join(lines)}
@@ -336,7 +342,10 @@ class BatteryHistory:
             self.state['status'] = 'Waiting for valid battery readings'
 
     def observe(self, status, profile, soc, io_mv, io_ma, bat_mv,
-                now=None, monotonic=None, reset_token=None):
+                now=None, monotonic=None, reset_token=None, load_scale=1.0):
+        """*load_scale* calibrates the board's GPIO current reading (config
+        ``battery_tracking.load_scale``); its PMOS-based estimate on battery can
+        read high. Changing it rescales the recorded sessions."""
         now = time.time() if now is None else now
         tick = time.monotonic() if monotonic is None else monotonic
         design = profile.get('capacity')
@@ -357,6 +366,16 @@ class BatteryHistory:
                           'design_capacity': design, 'reset_token': reset_token, 'cycles': 0.0,
                           'samples': [], 'sessions': [], 'session': None, 'archives': archives}
             self.previous = self.run = self.floor = None
+        old_scale = self.state.get('load_scale', 1.0)
+        if load_scale != old_scale:
+            ratio = load_scale / old_scale
+            for session in self.state['sessions'] + [self.state['session'] or {'mah': 0}]:
+                session['mah'] *= ratio
+                if session.get('avg_ma'):
+                    session['avg_ma'] = round(session['avg_ma'] * ratio)
+            self.state['load_scale'] = load_scale
+            self._end_run(now)  # a run must not mix two scales
+            self.pending = True
         discharging = (status.get('battery') == 'NORMAL'
                        and status.get('powerInput') == 'NOT_PRESENT'
                        and status.get('powerInput5vIo') == 'NOT_PRESENT')
@@ -378,7 +397,7 @@ class BatteryHistory:
             # count a subsequent fall through the same charge range twice.
             if soc > self.floor + 2:
                 self._end_run(now)
-        effective_ma = io_mv * io_ma / bat_mv / 0.90 if valid_load else None
+        effective_ma = io_mv * io_ma * load_scale / bat_mv / 0.90 if valid_load else None
         integrable = continuous and effective_ma is not None and prev.get('effective_ma') is not None
         if not discharging or not valid_load:
             self._end_run(now)

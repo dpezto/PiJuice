@@ -100,8 +100,12 @@ def _TrackBattery(status, reads):
         try:
             if reads['profile'] is None or not reads['profile_valid']:
                 raise ValueError('Battery profile is invalid or unreadable')
+            tracking = configData.get("battery_tracking", {})
+            scale = tracking.get("load_scale", 1.0)
+            if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0.1 <= scale <= 2:
+                raise ValueError('battery_tracking.load_scale must be a number from 0.1 to 2')
             batteryHistory.observe(status, reads['profile'], reads['charge'], reads['io_mv'], reads['io_ma'],
-                                   reads['bat_mv'], reset_token=configData.get("battery_tracking", {}).get("reset_token"))
+                                   reads['bat_mv'], reset_token=tracking.get("reset_token"), load_scale=float(scale))
         except Exception:
             batteryHistory.interrupt()
             raise
