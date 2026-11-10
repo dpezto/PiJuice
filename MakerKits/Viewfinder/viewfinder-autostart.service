@@ -1,0 +1,20 @@
+# typhon: the camera preview is the whole point of this Pi; show it at boot.
+# viewfinder --fg launches the transient viewfinder.service (cage + GStreamer),
+# run as the script owner, and returns once the camera streams.
+# No default dependencies: the display is up ~17 s in, basic.target only ~27 s;
+# this needs just the root fs and /run (runs as root, so no sudo round trips).
+[Unit]
+Description=Start the camera viewfinder at boot
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-journald.socket
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+# Bounds the wait for the camera; units ordered after this start regardless.
+TimeoutStartSec=90
+ExecStart=/usr/local/bin/viewfinder --fg
+
+[Install]
+WantedBy=multi-user.target

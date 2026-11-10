@@ -1,0 +1,192 @@
+#!/bin/sh
+# Toggle a full-screen camera preview. PiJuice SW3 (USER_FUNC6) runs this as the
+# script's owner, which must be reachable by the pijuice user: on the Zero W
+# (home is 0700) it is installed at /usr/local/bin/viewfinder, owned by dpezto.
+# On a button wake it fires before the desktop exists, so wait
+# for the session to publish WAYLAND_DISPLAY to systemd --user first. Without
+# wayfire (Lite, e.g. the Zero W) .zprofile never starts a desktop, so skip the
+# wait: rpicam-hello falls back to its DRM preview straight on the console, or
+# cage + GStreamer take over when the panel is portrait (--kiosk, below).
+[ "$(id -u)" -eq 0 ] && as_root= || as_root="sudo -n"
+
+# --stream W H: cage's client (see --kiosk). Turns the output so the panel shows
+# landscape, starts the battery alert, then runs the camera. libcamera only sees
+# devices udev has initialized, and at boot udev is still working through its
+# coldplug backlog: wait for the camera's nodes, falling back to the whole queue
+# draining if libcamera still finds no camera. The full-FOV mode is pinned: left
+# alone libcamera picks the 1536x864 crop.
+# ponytail: rot matches how the Zero W is held; 90 if the image is upside down.
+if [ "${1:-}" = --stream ]; then
+  rot=270
+  wlr-randr --output "$(wlr-randr | awk 'NR == 1 { print $1 }')" --transform $rot
+  "$0" --battery-alert &
+  udevadm wait -t 90 /dev/media* /dev/video* /dev/v4l-subdev*
+  fails=0
+  until gst-launch-1.0 -q libcamerasrc af-mode=continuous \
+      sensor-config=sensor/config,width=2304,height=1296,depth=10 \
+      ! video/x-raw,width="$2",height="$3",framerate=30/1 ! waylandsink sync=false; do
+    fails=$((fails + 1))
+    [ "$fails" -ge 3 ] && exit 1
+    udevadm settle -t 90
+  done
+  exit 0
+fi
+
+# --battery-alert: started by --stream, ends with the unit. Both modes are checked
+# before the toggle below, which would stop the unit. Reads what the PiJuice daemon
+# publishes to sysfs every poll: no I2C. Warn: LED D2 amber (D2 must be USER_LED),
+# nothing on screen. Critical: a banner along the bottom edge until the charger is
+# in, drawn by vf-banner as a second cage window over the camera (see vf-banner.c).
+# The camera sits 90 degrees to the panel, so the viewer's bottom edge is a short
+# side of the output: banner_x=0 is its left side, -1 its right (then render the
+# PAM with -rotate 270, see README).
+# Volts as well as %: the gauge reads high near empty (one discharge hit the
+# 3.4 V halt at 17 %), and the halt is on whichever comes first.
+# VIEWFINDER_PS and VIEWFINDER_POLL: a fake sysfs dir and a short poll, to try it out.
+# ponytail: thresholds tuned by eye; recalibrate once the gauge is linearized.
+if [ "${1:-}" = --battery-alert ]; then
+  ps=${VIEWFINDER_PS:-/sys/class/power_supply/pijuice}
+  warn_pct=30 warn_mv=3600 crit_pct=20 crit_mv=3500 banner_x=0
+  led() { python3 -c "from pijuice_service import PiJuiceService as S; S().set_led_state('D2', [$1])" 2>/dev/null; }
+  lit= shown=
+  while sleep "${VIEWFINDER_POLL:-30}"; do
+    read -r st <"$ps/status" && read -r pct <"$ps/capacity" && read -r uv <"$ps/voltage_now" || continue
+    mv=$((uv / 1000))
+    if [ "$st" != Discharging ] || [ "$mv" -eq 0 ]; then
+      [ -n "$lit" ] && { led 0,0,0; lit=; }
+      [ -n "$shown" ] && { kill "$shown"; shown=; }
+      continue
+    fi
+    # Once each: a failing python3 every 30 s would load the Zero W.
+    if [ -z "$lit" ] && { [ "$pct" -le "$warn_pct" ] || [ "$mv" -le "$warn_mv" ]; }; then
+      led 255,120,0; lit=1
+    fi
+    if [ -z "$shown" ] && { [ "$pct" -le "$crit_pct" ] || [ "$mv" -le "$crit_mv" ]; }; then
+      vf-banner /usr/local/share/viewfinder/low-battery.pam "$banner_x" 0 &
+      shown=$!
+    fi
+  done
+  exit 1
+fi
+
+if [ "${1:-}" != --kiosk ]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  if systemctl --user -q is-active viewfinder 2>/dev/null; then
+    exec systemctl --user stop viewfinder
+  fi
+  # The console kiosk runs as a system unit (see below).
+  if systemctl -q is-active viewfinder; then
+    # typhon starts it at boot (viewfinder-autostart.service, --fg). A SW3 press
+    # that powers the Pi on still reaches the daemon as SINGLE_PRESS once pijuice
+    # starts (~17 s later on typhon): ignore toggles in the unit's first 40 s.
+    # ponytail: fixed window; raise it if pijuice starts later after the viewfinder.
+    since=$(systemctl show viewfinder -p ActiveEnterTimestampMonotonic --value)
+    [ $(( $(cut -d. -f1 /proc/uptime) - since / 1000000 )) -lt 40 ] && exit 0
+    exec $as_root systemctl stop viewfinder
+  fi
+fi
+
+# Size of the area the preview draws into, as "W H" with rotation applied. Under
+# wayland: the compositor's current mode and transform (the connector's preferred
+# mode can differ: kanshi, a forced video= mode). On the console: fb0 tracks the
+# CRTC's current mode; the DRM preview cannot rotate (vc4 planes do 0/180 only).
+screen() {
+  if [ -n "$WAYLAND_DISPLAY" ] && command -v wlr-randr >/dev/null 2>&1; then
+    # First output with a current mode; Transform follows Modes within a block.
+    wlr-randr | awk '/^[^ ]/ { if (m) exit } /current/ { m = $1 } /Transform:/ { t = $2 }
+      END { split(m, a, "x"); if (t ~ /90|270/) print a[2], a[1]; else print a[1], a[2] }'
+  else
+    tr , ' ' </sys/class/graphics/fb0/virtual_size
+  fi
+}
+
+# Stream the largest 16:9 (the sensor mode's aspect) that fits the screen, not
+# the default half-sensor 2304x1296: the ISP downscales in hardware, so the
+# preview gets pixels it shows 1:1 and letterboxes the rest. On the console with
+# a portrait panel (the Zero W's 480x800) the DRM preview cannot rotate: kiosk
+# mode turns a compositor to landscape and lets the GPU rotate the frames.
+# ponytail: cap w (e.g. 1280) if a 1080p screen drops below 30 fps on the Zero W.
+size() {
+  set -- $(screen)
+  sw=${1:-1280} sh=${2:-720} kiosk=
+  if [ -z "$WAYLAND_DISPLAY" ] && [ "$sh" -gt "$sw" ] && command -v cage >/dev/null 2>&1; then
+    kiosk=1 t=$sw sw=$sh sh=$t
+  fi
+  w=$(( sw * 9 <= sh * 16 ? sw : sh * 16 / 9 ))
+  w=$(( w / 16 * 16 )); h=$(( w * 9 / 16 ))
+}
+
+# --kiosk: ExecStart of typhon's /etc/systemd/system/viewfinder.service (runs as
+# dpezto, XDG_RUNTIME_DIR=/run/viewfinder, noop seat: cage opens the DRM node
+# itself). A static system unit, not a --user or systemd-run one: the user
+# manager waits for network.target and systemd-run for the D-Bus socket
+# (sockets.target, ~30 s), while root's systemctl reaches PID 1 directly.
+if [ "${1:-}" = --kiosk ]; then
+  size
+  # No pointer is attached, yet cage draws one. It always loads the theme named
+  # "default" (XCURSOR_THEME is ignored): make that one transparent pixel (a
+  # 68-byte Xcursor file), alone on XCURSOR_PATH.
+  cp=$HOME/.cache/viewfinder-cursor c=$HOME/.cache/viewfinder-cursor/default/cursors
+  [ -e "$c/default" ] || { mkdir -p "$c" &&
+  printf '\130\143\165\162\020\0\0\0\0\0\001\0\001\0\0\0\002\0\375\377\030\0\0\0\034\0\0\0\044\0\0\0\002\0\375\377\030\0\0\0\001\0\0\0\001\0\0\0\001\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' >"$c/default" &&
+    ln -sf default "$c/left_ptr"; }
+  XCURSOR_PATH=$cp exec cage -d -- "$0" --stream "$w" "$h"
+fi
+
+# ponytail: 90 s covers a cold boot to desktop on the Pi 4; raise if boot gets slower
+start() {
+  if command -v wayfire >/dev/null 2>&1; then
+    i=0
+    until env=$(systemctl --user show-environment 2>/dev/null | grep '^WAYLAND_DISPLAY='); do
+      i=$((i + 1))
+      [ "$i" -gt 90 ] && exit 1
+      sleep 1
+    done
+    export "$env"
+  fi
+  size
+  # Outside the boot unit (root) the kiosk needs passwordless sudo (typhon has it).
+  if [ -n "$kiosk" ]; then
+    $as_root systemctl start --no-block viewfinder
+    return
+  fi
+  systemd-run --user -q --unit=viewfinder --collect rpicam-hello -t 0 --fullscreen \
+    --viewfinder-mode 2304:1296:10:P --viewfinder-width "$w" --viewfinder-height "$h" \
+    --framerate 30
+}
+
+# Boot (--fg, root, typhon's viewfinder-autostart.service): the display driver
+# binds ~17 s into a Zero W boot (until then fb0 is the firmware's simplefb with
+# a bogus size) and its node stays root-only until udev works through its
+# coldplug backlog. cage starts as soon as the display is up, loading from a
+# cold SD card while the camera probes. Return once it streams (or the preview
+# dies): NetworkManager and pijuice are ordered after the boot unit.
+wait_for() {
+  i=0
+  until "$@"; do
+    i=$((i + 1))
+    [ "$i" -gt 180 ] && exit 1
+    sleep 0.5
+  done
+}
+display() {
+  grep -qs drmfb /sys/class/graphics/fb0/name &&
+    grep -qsx connected /sys/class/drm/card*-*/status
+}
+streaming() {
+  journalctl -b -q -o cat -u viewfinder 2>/dev/null | grep -q 'configuring streams' && return
+  systemctl -q is-active viewfinder || exit 1
+  return 1
+}
+
+# Detached otherwise: the PiJuice daemon blocks its polling loop until this exits.
+if [ "${1:-}" = --fg ]; then
+  wait_for display
+  # What udev's rules will set anyway, applied now: cage needs both DRM nodes.
+  chgrp video /dev/dri/card* && chmod 660 /dev/dri/card*
+  chgrp render /dev/dri/renderD* && chmod 666 /dev/dri/renderD*
+  start
+  wait_for streaming
+else
+  start >/dev/null 2>&1 &
+fi
