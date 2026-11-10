@@ -1,3 +1,9 @@
+## Version 1.13.1
+
+### Fixes
+
+- **battery:** name only out-of-range discharges in the capacity hint
+
 ## Version 1.13.0
 
 ### Features

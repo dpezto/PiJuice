@@ -1,3 +1,9 @@
+pijuice-base (1.13.1) unstable; urgency=low
+
+  * battery: name only out-of-range discharges in the capacity hint
+
+ -- Dai López <dpezto@gmail.com>  Tue, 10 Nov 2026 17:22:18 -0600
+
 pijuice-base (1.13.0) unstable; urgency=low
 
   * makerkits: Viewfinder kit, typhon's camera preview with a low-battery

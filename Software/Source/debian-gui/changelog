@@ -1,3 +1,9 @@
+pijuice-gui (1.13.1) unstable; urgency=low
+
+  * No changes in this package; released with pijuice-base 1.13.1.
+
+ -- Dai López <dpezto@gmail.com>  Tue, 10 Nov 2026 17:22:18 -0600
+
 pijuice-gui (1.13.0) unstable; urgency=low
 
   * No changes in this package; released with pijuice-base 1.13.0.
