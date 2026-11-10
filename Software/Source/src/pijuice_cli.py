@@ -3542,6 +3542,9 @@ def input_filter(keys, raw):
     editable = _focus_is_editable(frame)
     out = []
     for key in keys:
+        if not isinstance(key, str):
+            out.append(key)  # mouse events arrive as tuples; urwid routes them itself
+            continue
         if key in ("f5", "f6", "f8", "f10") or (key == "Q" and not editable):
             if _in_dialog:
                 continue

@@ -333,6 +333,11 @@ class CliTests(unittest.TestCase):
         self.assertIn('Keys', str(cli.main.original_widget.body[0].get_text()[0]))
         cli.input_filter(['esc'], [])
         self.assertIsNone(cli._active_tab)
+        mouse = ('mouse press', 1, 3, 4)                  # drag-to-select used to crash
+        self.assertIn(mouse, cli.input_filter([mouse], []))
+        cli.VIM_ENABLED = True
+        self.assertIn(mouse, cli.input_filter([mouse], []))
+        cli.VIM_ENABLED = False
         for i, row in enumerate(cli.main.original_widget.body):   # Right on a menu entry opens it
             if any(isinstance(b, urwid.Button) and b.label == 'LEDs' for b in cli._walk_widgets(row)):
                 cli.main.original_widget.set_focus(i)
