@@ -28,7 +28,7 @@ Thresholds, rotation and sizes are variables at the top of each block in `viewfi
 | `vf-banner.c` | `/usr/local/bin/vf-banner`, built by `install.sh` |
 | `low-battery.pam` | `/usr/local/share/viewfinder/` (rendered from `low-battery.svg`) |
 
-`./install.sh` on the Pi installs them. Then set SW3 → `USER_FUNC6` = `/usr/local/bin/viewfinder` and LED D2 → `USER_LED`.
+`./install.sh` on the Pi installs them. Then set SW3 → `USER_FUNC6` = `/usr/local/bin/viewfinder-toggle` and LED D2 → `USER_LED`.
 
 Rebuild the image after editing the SVG. It is drawn as the viewer sees it and turned for the output,
 which is rotated to landscape while the camera, and the viewer, stay portrait (`banner_x` in `viewfinder`):

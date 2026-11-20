@@ -2,6 +2,8 @@
 # Toggle a full-screen camera preview. PiJuice SW3 (USER_FUNC6) runs this as the
 # script's owner, which must be reachable by the pijuice user: on the Zero W
 # (home is 0700) it is installed at /usr/local/bin/viewfinder, owned by dpezto.
+# On typhon SW3 runs viewfinder-toggle instead, which writes to the kiosk's
+# control FIFO directly (no sudo, no systemctl).
 # On a button wake it fires before the desktop exists, so wait
 # for the session to publish WAYLAND_DISPLAY to systemd --user first. Without
 # wayfire (Lite, e.g. the Zero W) .zprofile never starts a desktop, so skip the
@@ -9,30 +11,115 @@
 # cage + GStreamer take over when the panel is portrait (--kiosk, below).
 [ "$(id -u)" -eq 0 ] && as_root= || as_root="sudo -n"
 
-# --stream W H: cage's client (see --kiosk). Turns the output so the panel shows
-# landscape, starts the battery alert, then runs the camera. libcamera only sees
-# devices udev has initialized, and at boot udev is still working through its
-# coldplug backlog: wait for the camera's nodes, falling back to the whole queue
-# draining if libcamera still finds no camera. The full-FOV mode is pinned: left
-# alone libcamera picks the 1536x864 crop.
+# --daemon W H: cage's client (see --kiosk). It stays up for the life of the unit
+# and reads on, off and toggle from /run/viewfinder/ctl: a toggle then needs no
+# cage or EGL restart, and standby turns the output off to save battery. Camera
+# on turns the output on so the panel shows landscape, starts the battery alert,
+# then runs the camera. libcamera only sees devices udev has initialized, and at
+# boot udev is still working through its coldplug backlog: wait for the camera's
+# nodes, falling back to the whole queue draining if libcamera still finds no
+# camera. The full-FOV mode is pinned: left alone libcamera picks the 1536x864 crop.
 # ponytail: rot matches how the Zero W is held; 90 if the image is upside down.
-if [ "${1:-}" = --stream ]; then
-  rot=270
-  wlr-randr --output "$(wlr-randr | awk 'NR == 1 { print $1 }')" --transform $rot
-  "$0" --battery-alert &
-  udevadm wait -t 90 /dev/media* /dev/video* /dev/v4l-subdev*
-  fails=0
-  until gst-launch-1.0 -q libcamerasrc af-mode=continuous \
-      sensor-config=sensor/config,width=2304,height=1296,depth=10 \
-      ! video/x-raw,width="$2",height="$3",framerate=30/1 ! waylandsink sync=false; do
-    fails=$((fails + 1))
-    [ "$fails" -ge 3 ] && exit 1
-    udevadm settle -t 90
+if [ "${1:-}" = --daemon ]; then
+  w=$2 h=$3 rot=270
+  ctl=/run/viewfinder/ctl pidf=/run/viewfinder/pid
+  out=$(wlr-randr | awk 'NR == 1 { print $1 }')
+  [ -n "$out" ] || out=HDMI-A-1
+  now_up=$(cut -d. -f1 /proc/uptime)
+  if [ ! -e /dev/media0 ] || [ "$now_up" -lt 90 ]; then
+    udevadm wait -t 90 /dev/media* /dev/video* /dev/v4l-subdev*
+  fi
+
+  # Group pijuice (the unit's Group=, RuntimeDirectoryMode=0770) may write it.
+  rm -f "$ctl"
+  (umask 007 && mkfifo "$ctl")
+  exec 3<>"$ctl"
+  printf '%s\n' "$$" >"$pidf"
+  chmod 644 "$pidf"
+
+  # A SW3 press that powers the Pi on still reaches the daemon as SINGLE_PRESS
+  # once pijuice starts (~17 s later on typhon): ignore toggle-off in the first
+  # 40 s after a boot start.
+  # ponytail: fixed window; raise it if pijuice starts later after the viewfinder.
+  boot_guard_until=0
+  [ "$now_up" -lt 120 ] && boot_guard_until=$((now_up + 40))
+
+  cam_pid= alert_pid= cam_on=0
+
+  cam_start() {
+    [ "$cam_on" -eq 1 ] && [ -n "$cam_pid" ] && kill -0 "$cam_pid" 2>/dev/null && return
+    wlr-randr --output "$out" --on --transform "$rot"
+    "$0" --battery-alert &
+    alert_pid=$!
+    (
+      child=
+      trap '[ -n "$child" ] && { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }; exit 0' TERM INT
+      fails=0
+      while :; do
+        gst-launch-1.0 -q libcamerasrc af-mode=continuous \
+          sensor-config=sensor/config,width=2304,height=1296,depth=10 \
+          ! video/x-raw,width="$w",height="$h",framerate=30/1 ! waylandsink sync=false &
+        child=$!
+        wait "$child" && exit 0
+        fails=$((fails + 1))
+        [ "$fails" -ge 3 ] && exit 1
+        # In the background: dash holds the TERM trap until a foreground command ends.
+        udevadm settle -t 90 &
+        child=$!
+        wait "$child"
+      done
+    ) &
+    cam_pid=$!
+    cam_on=1
+  }
+
+  cam_stop() {
+    if [ -n "$cam_pid" ]; then
+      kill "$cam_pid" 2>/dev/null
+      wait "$cam_pid" 2>/dev/null
+      cam_pid=
+    fi
+    if [ -n "$alert_pid" ]; then
+      kill "$alert_pid" 2>/dev/null
+      wait "$alert_pid" 2>/dev/null
+      alert_pid=
+    fi
+    pkill -u "$(id -u)" -x vf-banner 2>/dev/null || true
+    wlr-randr --output "$out" --off
+    cam_on=0
+  }
+
+  cleanup() {
+    cam_stop
+    rm -f "$ctl" "$pidf"
+    exit 0
+  }
+  trap cleanup TERM INT
+
+  cam_start
+
+  while IFS= read -r cmd <&3; do
+    if [ "$cam_on" -eq 1 ] && [ -n "$cam_pid" ] && ! kill -0 "$cam_pid" 2>/dev/null; then
+      cam_stop
+    fi
+    case "$cmd" in
+      toggle)
+        if [ "$cam_on" -eq 1 ]; then
+          now_up=$(cut -d. -f1 /proc/uptime)
+          [ "$now_up" -lt "$boot_guard_until" ] && continue
+          cam_stop
+        else
+          cam_start
+        fi
+        ;;
+      on) cam_start ;;
+      off) cam_stop ;;
+    esac
   done
-  exit 0
+  cleanup
 fi
 
-# --battery-alert: started by --stream, ends with the unit. Both modes are checked
+# --battery-alert: started by --daemon, ends on SIGTERM. Both modes are checked
 # before the toggle below, which would stop the unit. Reads what the PiJuice daemon
 # publishes to sysfs every poll: no I2C. Warn: LED D2 amber (D2 must be USER_LED),
 # nothing on screen. Critical: a banner along the bottom edge until the charger is
@@ -48,13 +135,19 @@ if [ "${1:-}" = --battery-alert ]; then
   ps=${VIEWFINDER_PS:-/sys/class/power_supply/pijuice}
   warn_pct=30 warn_mv=3600 crit_pct=20 crit_mv=3500 banner_x=0
   led() { python3 -c "from pijuice_service import PiJuiceService as S; S().set_led_state('D2', [$1])" 2>/dev/null; }
-  lit= shown=
-  while sleep "${VIEWFINDER_POLL:-30}"; do
+  lit= shown= spid=
+  trap '[ -n "$spid" ] && kill "$spid" 2>/dev/null; [ -n "$shown" ] && kill "$shown" 2>/dev/null; [ -n "$lit" ] && led 0,0,0; exit 0' TERM INT
+  while :; do
+    # sleep in the background: a foreground one would hold off the TERM trap.
+    sleep "${VIEWFINDER_POLL:-30}" &
+    spid=$!
+    wait "$spid" || exit 0
+    spid=
     read -r st <"$ps/status" && read -r pct <"$ps/capacity" && read -r uv <"$ps/voltage_now" || continue
     mv=$((uv / 1000))
     if [ "$st" != Discharging ] || [ "$mv" -eq 0 ]; then
       [ -n "$lit" ] && { led 0,0,0; lit=; }
-      [ -n "$shown" ] && { kill "$shown"; shown=; }
+      [ -n "$shown" ] && { kill "$shown" 2>/dev/null; shown=; }
       continue
     fi
     # Once each: a failing python3 every 30 s would load the Zero W.
@@ -69,7 +162,19 @@ if [ "${1:-}" = --battery-alert ]; then
   exit 1
 fi
 
-if [ "${1:-}" != --kiosk ]; then
+if [ "${1:-}" != --kiosk ] && [ "${1:-}" != --fg ]; then
+  # A running kiosk daemon takes the command over its FIFO (--on, --off, toggle).
+  if [ -p /run/viewfinder/ctl ] && [ -s /run/viewfinder/pid ]; then
+    read -r vpid </run/viewfinder/pid 2>/dev/null || vpid=
+    if [ -n "$vpid" ] && [ -d "/proc/$vpid" ] && grep -qs viewfinder "/proc/$vpid/cmdline" 2>/dev/null; then
+      case "${1:-}" in
+        --on) c=on ;; --off) c=off ;; *) c=toggle ;;
+      esac
+      # Bounded: a daemon that died after the check leaves open() with no reader.
+      timeout 1 sh -c 'printf "%s\n" "$1" >/run/viewfinder/ctl' _ "$c" && exit 0
+    fi
+  fi
+  [ "${1:-}" = --off ] && exit 0
   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   if systemctl --user -q is-active viewfinder 2>/dev/null; then
     exec systemctl --user stop viewfinder
@@ -130,7 +235,7 @@ if [ "${1:-}" = --kiosk ]; then
   [ -e "$c/default" ] || { mkdir -p "$c" &&
   printf '\130\143\165\162\020\0\0\0\0\0\001\0\001\0\0\0\002\0\375\377\030\0\0\0\034\0\0\0\044\0\0\0\002\0\375\377\030\0\0\0\001\0\0\0\001\0\0\0\001\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' >"$c/default" &&
     ln -sf default "$c/left_ptr"; }
-  XCURSOR_PATH=$cp exec cage -d -- "$0" --stream "$w" "$h"
+  XCURSOR_PATH=$cp exec cage -d -- "$0" --daemon "$w" "$h"
 fi
 
 # ponytail: 90 s covers a cold boot to desktop on the Pi 4; raise if boot gets slower

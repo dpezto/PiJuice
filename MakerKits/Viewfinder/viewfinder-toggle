@@ -1,0 +1,14 @@
+#!/bin/sh
+# PiJuice SW3 (USER_FUNC6) on typhon. Owned by pijuice, so pijuice_sys.py runs it
+# directly, without sudo + PAM, and it writes the toggle straight to the kiosk's
+# FIFO (see viewfinder --daemon). Without a running kiosk it falls back to the
+# viewfinder script as its owner.
+if [ -p /run/viewfinder/ctl ] && [ -s /run/viewfinder/pid ]; then
+  read -r pid </run/viewfinder/pid 2>/dev/null || pid=
+  if [ -n "$pid" ] && [ -d "/proc/$pid" ] && grep -qs viewfinder "/proc/$pid/cmdline" 2>/dev/null; then
+    # Bounded: if the daemon died after the check, open() would wait for a reader
+    # forever, and pijuice_sys.py blocks on this script.
+    timeout 1 sh -c 'printf "toggle\n" >/run/viewfinder/ctl' && exit 0
+  fi
+fi
+exec sudo -n -u "$(stat -c %U /usr/local/bin/viewfinder)" /usr/local/bin/viewfinder "$@"

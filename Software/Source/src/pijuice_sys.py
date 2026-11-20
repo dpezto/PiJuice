@@ -56,7 +56,7 @@ sysStopEvEn = False
 noPowCnt = 0  # 0 will trigger at boot without power, 3 will not trigger at boot without power
 PowCnt = 3    # 0 will trigger at boot with power, 3 will not trigger at boot with power
 dopoll = True
-buttonsEn = True  # a button event needs the 1 s status poll
+buttonsEn = True  # a button event needs the 0.25 s status poll
 PID_FILE = '/run/pijuice/pijuice_sys.pid'
 HALT_FILE = '/run/pijuice/pijuice_halt.flag'
 I2C_ADDRESS_DEFAULT = 0x14
@@ -246,7 +246,12 @@ def ExecuteFunc(func, event, param, reason=None):
             return
         # All checks passed
         try:
-            subprocess.call(["sudo", "-u", owner, cmd, str(event), str(param)])
+            # A script the daemon's own user owns runs directly: sudo + PAM
+            # cost ~1 s on a Zero W before a button function starts.
+            argv = [cmd, str(event), str(param)]
+            if statinfo.st_uid != os.geteuid():
+                argv = ["sudo", "-u", owner] + argv
+            subprocess.call(argv)
         except OSError as exc:
             log.error('Failed to execute user func %s: %s', cmd, exc)
 
@@ -450,7 +455,7 @@ def _LoadConfiguration():
         pass
     global buttonsEn
     # Hardware functions run in the firmware and USER_EVENT is for other
-    # programs: only system/user functions need the 1 s poll.
+    # programs: only system/user functions need the 0.25 s poll.
     buttonsEn = any(str((cfg or {}).get('function', '')).startswith(('SYS_FUNC', 'USER_FUNC'))
                     for events in btConfig.values() for cfg in events.values())
 
@@ -556,11 +561,12 @@ def _UpdatePowerSupply(status, reads):
         _write_power_supply('status', st)
     if isinstance(charge, int):
         _write_power_supply('capacity', charge)
-    for attr, key, scale in (('voltage_now', 'bat_mv', 1000),   # mV   -> uV
-                             ('current_now', 'bat_ma', 1000),   # mA   -> uA
-                             ('temp', 'temp', 10)):             # degC -> 0.1 degC
+    for attr, key, scale, step in (('voltage_now', 'bat_mv', 1000, 20),  # 20 mV steps keep uevents quiet
+                                   ('current_now', 'bat_ma', 1000, 25),  # 25 mA steps keep uevents quiet
+                                   ('temp', 'temp', 10, 1)):             # degC -> 0.1 degC
         if isinstance(reads[key], int):
-            _write_power_supply(attr, reads[key] * scale)
+            val = round(reads[key] / step) * step if step > 1 else reads[key]
+            _write_power_supply(attr, val * scale)
     _write_power_supply('health', _Health(status, reads['temp'], reads['faults']))
 
 
@@ -676,17 +682,18 @@ def main():
     signal.signal(signal.SIGTERM, stop_tracking)
     signal.signal(signal.SIGUSR1, _PausePolling)
     signal.signal(signal.SIGUSR2, _PausePolling)
-    tick = 0
+    next_full = 0.0
     while dopoll:
-        if time.monotonic() < _pausedUntil:
+        now = time.monotonic()
+        if now < _pausedUntil:
             time.sleep(1)
             continue
         task = configData.get('system_task', {}).get('enabled')
-        if tick and not (task and buttonsEn):
-            # The 1 s status read only serves button functions; without any,
+        do_full = now >= next_full
+        if not do_full and not (task and buttonsEn):
+            # The fast status read only serves button functions; without any,
             # stay off the bus between the 5 s checks.
-            tick = (tick + 1) % 5
-            time.sleep(1)
+            time.sleep(min(1.0, max(0.05, next_full - now)))
             continue
         ret = pijuice.status.GetStatus()
         if ret['error'] != 'NO_ERROR':
@@ -696,11 +703,12 @@ def main():
         status = ret['data']
         if task and status['isButton']:
             _EvalButtonEvents()
-        if tick == 0:
+        if do_full:
             # Every 5 s, one read of each value for all consumers. Safety
             # checks first, before anything that may write to the SD card.
             # Battery tracking, the charge limit and the power_supply feed run
             # regardless of the System Task switch.
+            next_full = now + 5.0
             reads = _ReadBattery(status)
             if task:
                 if status.get('isFault'):
@@ -714,8 +722,7 @@ def main():
             _TrackBattery(status, reads)
             _EvalChargeLimit(status, reads['charge'])
             _UpdatePowerSupply(status, reads)
-        tick = (tick + 1) % 5
-        time.sleep(1)
+        time.sleep(0.25 if (task and buttonsEn) else 1.0)
 
     if batteryHistory is not None:
         batteryHistory.close_session('halt (%s)' % _halting if _halting else 'service stopped')

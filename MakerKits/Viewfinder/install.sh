@@ -15,8 +15,10 @@ sudo install -m 755 "$b/vf-banner" /usr/local/bin/vf-banner
 rm -r "$b"
 # Owned by the user, in a directory the pijuice user can reach (SW3 runs it as the owner).
 sudo install -m 755 -o "$(id -un)" -g "$(id -gn)" viewfinder /usr/local/bin/viewfinder
+# Owned by pijuice: pijuice_sys.py runs it directly, without sudo (the fast SW3 path).
+sudo install -m 755 -o pijuice -g pijuice viewfinder-toggle /usr/local/bin/viewfinder-toggle
 sudo install -D -m 644 low-battery.pam /usr/local/share/viewfinder/low-battery.pam
 sudo install -m 644 viewfinder.service viewfinder-autostart.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable viewfinder-autostart.service
-echo "Set PiJuice SW3 to USER_FUNC6 = /usr/local/bin/viewfinder (pijuice_cli > User Scripts) and LED D2 to USER_LED."
+echo "Set PiJuice SW3 to USER_FUNC6 = /usr/local/bin/viewfinder-toggle (pijuice_cli > User Scripts) and LED D2 to USER_LED."

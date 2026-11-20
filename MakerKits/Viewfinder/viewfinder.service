@@ -1,6 +1,7 @@
 # typhon: the camera preview. Started by viewfinder-autostart.service at boot and
-# toggled by PiJuice SW3 through /usr/local/bin/viewfinder (sizes, rotation and
-# the cage + GStreamer pipeline live in that script, --kiosk).
+# toggled by PiJuice SW3 through /usr/local/bin/viewfinder-toggle, which writes to
+# /run/viewfinder/ctl (sizes, rotation and the cage + GStreamer pipeline live in
+# /usr/local/bin/viewfinder, --kiosk). Group pijuice may write that FIFO.
 [Unit]
 Description=Camera viewfinder (cage + GStreamer)
 DefaultDependencies=no
@@ -10,6 +11,8 @@ Before=shutdown.target
 
 [Service]
 User=dpezto
+Group=pijuice
 RuntimeDirectory=viewfinder
+RuntimeDirectoryMode=0770
 Environment=XDG_RUNTIME_DIR=/run/viewfinder LIBSEAT_BACKEND=noop WLR_LIBINPUT_NO_DEVICES=1
 ExecStart=/usr/local/bin/viewfinder --kiosk
