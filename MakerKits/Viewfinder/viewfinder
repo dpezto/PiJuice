@@ -121,9 +121,11 @@ fi
 
 # --battery-alert: started by --daemon, ends on SIGTERM. Both modes are checked
 # before the toggle below, which would stop the unit. Reads what the PiJuice daemon
-# publishes to sysfs every poll: no I2C. Warn: LED D2 amber (D2 must be USER_LED),
-# nothing on screen. Critical: a banner along the bottom edge until the charger is
-# in, drawn by vf-banner as a second cage window over the camera (see vf-banner.c).
+# publishes to sysfs every poll: no I2C. Low: LED D2 dim amber (D2 must be
+# USER_LED) and, at the same time, a banner along the bottom edge until the charger
+# is in, drawn by vf-banner as a second cage window over the camera (see vf-banner.c).
+# led_rgb is raw (typhon has no led_white calibration): 255,120,0 glared.
+# ponytail: brightness set blind; raise or lower led_rgb by eye.
 # The camera sits 90 degrees to the panel, so the viewer's bottom edge is a short
 # side of the output: banner_x=0 is its left side, -1 its right (then render the
 # PAM with -rotate 270, see README).
@@ -133,7 +135,7 @@ fi
 # ponytail: thresholds tuned by eye; recalibrate once the gauge is linearized.
 if [ "${1:-}" = --battery-alert ]; then
   ps=${VIEWFINDER_PS:-/sys/class/power_supply/pijuice}
-  warn_pct=30 warn_mv=3600 crit_pct=20 crit_mv=3500 banner_x=0
+  crit_pct=20 crit_mv=3500 banner_x=0 led_rgb=32,15,0
   led() { python3 -c "from pijuice_service import PiJuiceService as S; S().set_led_state('D2', [$1])" 2>/dev/null; }
   lit= shown= spid=
   trap '[ -n "$spid" ] && kill "$spid" 2>/dev/null; [ -n "$shown" ] && kill "$shown" 2>/dev/null; [ -n "$lit" ] && led 0,0,0; exit 0' TERM INT
@@ -151,10 +153,11 @@ if [ "${1:-}" = --battery-alert ]; then
       continue
     fi
     # Once each: a failing python3 every 30 s would load the Zero W.
-    if [ -z "$lit" ] && { [ "$pct" -le "$warn_pct" ] || [ "$mv" -le "$warn_mv" ]; }; then
-      led 255,120,0; lit=1
+    [ "$pct" -le "$crit_pct" ] || [ "$mv" -le "$crit_mv" ] || continue
+    if [ -z "$lit" ]; then
+      led "$led_rgb"; lit=1
     fi
-    if [ -z "$shown" ] && { [ "$pct" -le "$crit_pct" ] || [ "$mv" -le "$crit_mv" ]; }; then
+    if [ -z "$shown" ]; then
       vf-banner /usr/local/share/viewfinder/low-battery.pam "$banner_x" 0 &
       shown=$!
     fi

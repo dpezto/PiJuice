@@ -7,8 +7,7 @@ portrait panel and a PiJuice), shown at boot and toggled by PiJuice SW3. On the 
 While the preview runs it watches the battery through the PiJuice driver's sysfs
 (`/sys/class/power_supply/pijuice`, published by `pijuice-base`):
 
-- ≤ 30 % or ≤ 3.60 V, discharging: LED D2 turns amber. Nothing on screen.
-- ≤ 20 % or ≤ 3.50 V: a banner along the bottom edge, until the charger is in.
+- ≤ 20 % or ≤ 3.50 V, discharging: LED D2 turns dim amber and a banner shows along the bottom edge, until the charger is in.
 - On charge: LED off, banner gone.
 
 cage has no layer-shell, so the banner is a second window: `vf-banner` puts the image on a transparent
