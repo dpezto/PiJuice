@@ -1,0 +1,61 @@
+#!/bin/sh
+# Capture a full-resolution still on typhon (SW2 single-press, USER_FUNC2) and sync to the connected host.
+if [ "${1:-}" != "--run" ]; then
+  if [ "$(id -u)" != "$(id -u dpezto)" ]; then
+    sudo -n -u dpezto /usr/local/bin/viewfinder-snap --run >/dev/null 2>&1 &
+    exit 0
+  fi
+  /usr/local/bin/viewfinder-snap --run >/dev/null 2>&1 &
+  exit 0
+fi
+
+exec 9>/run/viewfinder/snap.lock
+flock -n 9 || exit 0
+
+# Without a host and folder in the config, snapshots stay in ~/snapshots.
+SYNC_HOST=""
+SYNC_DIR=""
+[ -r /etc/viewfinder-sync.conf ] && . /etc/viewfinder-sync.conf
+
+SNAP_DIR="$HOME/snapshots"
+mkdir -p "$SNAP_DIR"
+
+was_local=0
+if pgrep -x gst-launch-1.0 >/dev/null 2>&1; then
+  was_local=1
+  [ -p /run/viewfinder/ctl ] && timeout 2 sh -c 'printf "off\n" >/run/viewfinder/ctl' || true
+  i=0
+  while pgrep -x gst-launch-1.0 >/dev/null 2>&1 && [ "$i" -lt 25 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+fi
+
+if pgrep -x rpicam-vid >/dev/null 2>&1; then
+  pkill -x rpicam-vid 2>/dev/null || true
+  sleep 0.25
+fi
+
+name="$(date +%Y-%m-%d_%H-%M-%S).jpg"
+out="$SNAP_DIR/$name"
+ok=0
+if rpicam-still -n -t 1 --autofocus-mode auto --autofocus-on-capture --autofocus-speed fast -o "$out" >/dev/null 2>&1 && [ -s "$out" ]; then
+  ok=1
+else
+  rm -f "$out"
+fi
+
+if [ "$was_local" -eq 1 ] && [ -p /run/viewfinder/ctl ]; then
+  timeout 2 sh -c 'printf "on\n" >/run/viewfinder/ctl' || true
+fi
+
+if [ "$ok" -eq 1 ]; then
+  /usr/local/bin/viewfinder-led snap
+  [ -n "$SYNC_HOST" ] && [ -n "$SYNC_DIR" ] || exit 0
+  for f in "$SNAP_DIR"/*.jpg; do
+    [ -f "$f" ] || continue
+    if scp -q -o BatchMode=yes -o ConnectTimeout=5 "$f" "$SYNC_HOST:$SYNC_DIR/" 2>/dev/null; then
+      rm -f "$f"
+    fi
+  done
+fi

@@ -13,6 +13,7 @@ Before=shutdown.target
 User=dpezto
 Group=pijuice
 RuntimeDirectory=viewfinder
+RuntimeDirectoryPreserve=yes
 RuntimeDirectoryMode=0770
 Environment=XDG_RUNTIME_DIR=/run/viewfinder LIBSEAT_BACKEND=noop WLR_LIBINPUT_NO_DEVICES=1
 ExecStart=/usr/local/bin/viewfinder --kiosk

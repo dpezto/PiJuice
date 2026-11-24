@@ -1,0 +1,48 @@
+#!/bin/sh
+# Toggle or set darkroom on typhon (D1 + D2 + onboard ACT LED).
+# Called by PiJuice SW2 double-press (USER_FUNC1, as user pijuice) or over SSH from the connected host.
+if [ "${1:-}" != "--run" ]; then
+  act="${1:-toggle}"
+  if [ "$(id -u)" != "$(id -u dpezto)" ]; then
+    sudo -n -u dpezto /usr/local/bin/viewfinder-darkroom --run "$act" >/dev/null 2>&1 &
+    exit 0
+  fi
+  exec /usr/local/bin/viewfinder-darkroom --run "$act"
+fi
+shift
+act="${1:-toggle}"
+DARK_FILE=/run/viewfinder/darkroom
+mkdir -p /run/viewfinder
+cur=0
+[ -f "$DARK_FILE" ] && [ "$(cat "$DARK_FILE" 2>/dev/null)" = "1" ] && cur=1
+
+case "$act" in
+  on|1)     want=1 ;;
+  off|0)    want=0 ;;
+  toggle)   [ "$cur" -eq 1 ] && want=0 || want=1 ;;
+  status)   echo "$cur"; exit 0 ;;
+  *)        echo "usage: viewfinder-darkroom [on|off|toggle|status]" >&2; exit 2 ;;
+esac
+
+(umask 007 && printf '%s\n' "$want" > "$DARK_FILE")
+python3 - "$want" <<'PY'
+import sys
+from pijuice import PiJuice
+want = int(sys.argv[1])
+pj = PiJuice(1, 0x08)
+if want:
+    r1 = pj.config.SetLedConfiguration("D1", {"function": "NOT_USED", "parameter": {"r": 0, "g": 0, "b": 0}})
+    pj.status.SetLedState("D1", [0, 0, 0])
+    pj.status.SetLedState("D2", [0, 0, 0])
+    assert r1.get("error") == "NO_ERROR", r1
+else:
+    r1 = pj.config.SetLedConfiguration("D1", {"function": "CHARGE_STATUS", "parameter": {"r": 10, "g": 20, "b": 15}})
+    assert r1.get("error") == "NO_ERROR", r1
+PY
+if [ "$want" -eq 1 ]; then
+  printf none | sudo -n tee /sys/class/leds/ACT/trigger >/dev/null 2>&1 || true
+  printf 0    | sudo -n tee /sys/class/leds/ACT/brightness >/dev/null 2>&1 || true
+else
+  printf actpwr | sudo -n tee /sys/class/leds/ACT/trigger >/dev/null 2>&1 || true
+fi
+echo "darkroom=$want"

@@ -48,6 +48,7 @@ if [ "${1:-}" = --daemon ]; then
 
   cam_start() {
     [ "$cam_on" -eq 1 ] && [ -n "$cam_pid" ] && kill -0 "$cam_pid" 2>/dev/null && return
+    pkill -x rpicam-vid 2>/dev/null && sleep 0.2 || true
     wlr-randr --output "$out" --on --transform "$rot"
     "$0" --battery-alert &
     alert_pid=$!
@@ -136,9 +137,17 @@ fi
 if [ "${1:-}" = --battery-alert ]; then
   ps=${VIEWFINDER_PS:-/sys/class/power_supply/pijuice}
   crit_pct=20 crit_mv=3500 banner_x=0 led_rgb=32,15,0
-  led() { python3 -c "from pijuice_service import PiJuiceService as S; S().set_led_state('D2', [$1])" 2>/dev/null; }
+  lowf=/run/viewfinder/low_battery
+  set_low() {
+    mkdir -p /run/viewfinder
+    (umask 007 && printf '%s\n' "$1" >"$lowf")
+    # viewfinder-led.service owns D2 when active; fall back to setting D2 directly otherwise.
+    systemctl -q is-active viewfinder-led.service 2>/dev/null && return 0
+    rgb=$led_rgb; [ "$1" = 0 ] && rgb=0,0,0
+    python3 -c "from pijuice_service import PiJuiceService as S; S().set_led_state('D2', [$rgb])" 2>/dev/null
+  }
   lit= shown= spid=
-  trap '[ -n "$spid" ] && kill "$spid" 2>/dev/null; [ -n "$shown" ] && kill "$shown" 2>/dev/null; [ -n "$lit" ] && led 0,0,0; exit 0' TERM INT
+  trap '[ -n "$spid" ] && kill "$spid" 2>/dev/null; [ -n "$shown" ] && kill "$shown" 2>/dev/null; [ -n "$lit" ] && set_low 0; exit 0' TERM INT
   while :; do
     # sleep in the background: a foreground one would hold off the TERM trap.
     sleep "${VIEWFINDER_POLL:-30}" &
@@ -148,14 +157,14 @@ if [ "${1:-}" = --battery-alert ]; then
     read -r st <"$ps/status" && read -r pct <"$ps/capacity" && read -r uv <"$ps/voltage_now" || continue
     mv=$((uv / 1000))
     if [ "$st" != Discharging ] || [ "$mv" -eq 0 ]; then
-      [ -n "$lit" ] && { led 0,0,0; lit=; }
+      [ -n "$lit" ] && { set_low 0; lit=; }
       [ -n "$shown" ] && { kill "$shown" 2>/dev/null; shown=; }
       continue
     fi
     # Once each: a failing python3 every 30 s would load the Zero W.
     [ "$pct" -le "$crit_pct" ] || [ "$mv" -le "$crit_mv" ] || continue
     if [ -z "$lit" ]; then
-      led "$led_rgb"; lit=1
+      set_low 1; lit=1
     fi
     if [ -z "$shown" ]; then
       vf-banner /usr/local/share/viewfinder/low-battery.pam "$banner_x" 0 &
