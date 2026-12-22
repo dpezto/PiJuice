@@ -1,6 +1,6 @@
-pijuice ALL=(ALL) NOPASSWD: /sbin/modprobe *, /sbin/halt, /sbin/reboot, /bin/kill -SIGHUP *, /bin/kill -SIGUSR1 *, /bin/kill -SIGUSR2 *, /bin/systemctl list-jobs
+pijuice ALL=(ALL) NOPASSWD: /sbin/modprobe -r rtc_ds1307, /sbin/modprobe rtc_ds1307, /sbin/halt, /sbin/reboot, /bin/systemctl list-jobs
 # Desktop users in the pijuice group tell the daemon to reload its config (HUP)
 # and to pause/resume polling around a firmware flash (USR1/USR2).
-%pijuice ALL=(root) NOPASSWD: /bin/kill -SIGHUP *, /bin/kill -SIGUSR1 *, /bin/kill -SIGUSR2 *
+%pijuice ALL=(pijuice) NOPASSWD: /bin/kill -SIGHUP *, /bin/kill -SIGUSR1 *, /bin/kill -SIGUSR2 *
 pijuice ALL=(%pijuice) NOPASSWD: ALL
 

@@ -49,51 +49,26 @@
 
 /* END OF CONFIGURATION SECTION */
 
-/* don't change def_IFS */
-char def_IFS[] = "IFS= \t\n";
-/* you may want to change def_PATH, but you should really change it in */
-/* your script */
-char def_PATH[] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-/* don't change def_CDPATH */
-char def_CDPATH[] = "CDPATH=.";
-/* don't change def_ENV */
-char def_ENV[] = "ENV=:";
-
 /*
-   This function changes all environment variables that start with LD_
-   into variables that start with XD_.  This is important since we
-   don't want the script that is executed to use any funny shared
-   libraries.
-
-   The other changes to the environment are, strictly speaking, not
-   needed here.  They can safely be done in the script.  They are done
-   here because we don't trust the script writer (just like the script
-   writer shouldn't trust the user of the script).
-   If IFS is set in the environment, set it to space,tab,newline.
-   If CDPATH is set in the environment, set it to ``.''.
-   Set PATH to a reasonable default.
+   The caller chooses the environment, and after setreuid() below the kernel no
+   longer marks the new process as privileged, so neither Python nor glibc would
+   distrust it. HOME alone was enough to run any code as pijuice (Python imports
+   usercustomize from ~/.local), and LOCPATH/GCONV_PATH load files for glibc.
+   Pass on only what the terminal menu needs; everything else is dropped.
 */
-void
-clean_environ(void)
-{
-    char **p;
-    extern char **environ;
+static const char *const keep[] = {"TERM=", "COLORTERM=", "NO_COLOR=", "LANG=", "LC_"};
+#define MAX_ENV 24
 
-    for (p = environ; *p; p++) {
-        if (strncmp(*p, "LD_", 3) == 0)
-            **p = 'X';
-        else if (strncmp(*p, "_RLD", 4) == 0)
-            **p = 'X';
-        else if (strncmp(*p, "PYTHON", 6) == 0)
-            **p = 'X';
-        else if (strncmp(*p, "IFS=", 4) == 0)
-            *p = def_IFS;
-        else if (strncmp(*p, "CDPATH=", 7) == 0)
-            *p = def_CDPATH;
-        else if (strncmp(*p, "ENV=", 4) == 0)
-            *p = def_ENV;
-    }
-    putenv(def_PATH);
+/* pckg-pijuice.sh looks for this text: it refuses to ship an older binary. */
+static const char revision[] __attribute__((used)) = "pijuice-wrapper-rev-2";
+
+static int
+kept(const char *var)
+{
+    for (size_t i = 0; i < sizeof keep / sizeof *keep; i++)
+        if (strncmp(var, keep[i], strlen(keep[i])) == 0)
+            return 1;
+    return 0;
 }
 
 int
@@ -110,7 +85,7 @@ main(int argc, char **argv)
     uid_t euid = geteuid();
 
     result = getpwuid(euid);
-    effective_user = result->pw_name;
+    effective_user = result ? result->pw_name : "its setuid owner";
 
     /* Get gid of i2c group */
     if ((grp = getgrnam("i2c")) == NULL ){
@@ -162,25 +137,33 @@ main(int argc, char **argv)
         exit(1);
     }
 
-    if (setregid(egid, egid) < 0)
-        perror("setregid");
-    if (setreuid(euid, euid) < 0)
-        perror("setreuid");
+    /* Never run the script with half-changed ids. */
+    if (setregid(egid, egid) < 0 || setreuid(euid, euid) < 0) {
+        perror("setregid/setreuid");
+        exit(1);
+    }
 
-    clean_environ();
+    extern char **environ;
+    char *newenv[MAX_ENV + 2];
+    int n = 0;
+    newenv[n++] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    for (char **p = environ; *p && n <= MAX_ENV; p++)
+        if (kept(*p))
+            newenv[n++] = *p;
+    newenv[n] = NULL;
 
     umask(UMASK);
 
-    while (**argv == '-')       /* don't let argv[0] start with '-' */
-        (*argv)++;
-    argc++;
-    char *newargs[argc+1];
-    newargs[0] = argv[0];
-    for (int j=1; j<argc; j++) {
-        newargs[j+1] = argv[j];
-    }
-    newargs[1] = FULL_PATH;
-    execv("/usr/bin/python3", newargs);
-    fprintf(stderr, "%s: could not execute the script\n", newargs[1]);
+    /* -I: no PYTHON* variables, no user site-packages, no script folder in sys.path. */
+    char *newargs[argc + 3];
+    n = 0;
+    newargs[n++] = "python3";
+    newargs[n++] = "-I";
+    newargs[n++] = FULL_PATH;
+    for (int i = 1; i < argc; i++)
+        newargs[n++] = argv[i];
+    newargs[n] = NULL;
+    execve("/usr/bin/python3", newargs, newenv);
+    perror("execve /usr/bin/python3");
     exit(1);
 }

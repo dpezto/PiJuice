@@ -20,6 +20,12 @@ done
 grep -q "PJ_MOD_VER=$MOD_VER\$" debian-base/postinst \
 	|| { echo "debian-base/postinst PJ_MOD_VER does not match dkms.conf ($MOD_VER)" >&2; exit 1; }
 
+# A wrapper built before rev 2 lets any local user run code as pijuice.
+for bits in 32 64; do
+	grep -q "pijuice-wrapper-rev-2" "bin/pijuice_cli$bits" \
+		|| { echo "bin/pijuice_cli$bits is outdated: run Setuid-Wrapper/build-setuid-progs.sh wrapper on a $bits-bit Raspberry Pi OS" >&2; exit 1; }
+done
+
 OUT=deb_dist
 rm -rf "$OUT"
 mkdir -p "$OUT"

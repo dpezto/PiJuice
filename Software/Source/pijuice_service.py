@@ -26,9 +26,13 @@ about neither.
 from pijuice_battery import battery_report, charge_policy, rtc_fields_now  # noqa: F401 - re-exported for the UIs
 
 import copy
+import grp
 import json
 import os
+import pwd
 import re
+import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -201,6 +205,28 @@ def function_description(name, config=None):
     return ''
 
 
+def script_problem(path):
+    """Why the service would skip this user script (the checks in
+    ``pijuice_sys.ExecuteFunc``), or None. It skips them with a log line at most."""
+    if path.split()[0] != path:
+        return 'its path contains spaces'
+    try:
+        info = os.stat(path)
+    except OSError as exc:
+        return exc.strerror
+    if info.st_uid == 0:
+        return 'root owns it'
+    if not info.st_mode & stat.S_IXUSR:
+        return 'it is not executable (chmod u+x)'
+    try:
+        owner = pwd.getpwuid(info.st_uid).pw_name
+        if grp.getgrnam('pijuice').gr_gid not in os.getgrouplist(owner, info.st_gid):
+            return 'its owner %s is not in group pijuice' % owner
+    except KeyError:
+        pass  # no such user or group here; the service decides
+    return None
+
+
 def led_white(config, led):
     """``[r, g, b]`` (1-255 each) the LED needs to show white, from ``led_white``.
     255/255/255 means uncalibrated. An older ``led_limits`` percentage migrates."""
@@ -308,13 +334,27 @@ class PiJuiceError(Exception):
         super(PiJuiceError, self).__init__(msg)
 
 
-def load_config(path=CONFIG_PATH_DEFAULT):
-    """Return the parsed JSON config, or ``{}`` if missing/unreadable."""
+def load_config(path=CONFIG_PATH_DEFAULT, strict=False):
+    """Return the parsed JSON config, or ``{}`` if missing/unreadable.
+
+    *strict* raises instead for a file that exists but cannot be used. Every
+    read-modify-write needs it: treating a typo or a read error as an empty
+    config would replace all the user's settings with the one section saved."""
     try:
         with open(path, 'r') as fh:
-            return json.load(fh)
-    except (IOError, OSError, ValueError):
+            config = json.load(fh)
+        if not isinstance(config, dict):
+            raise ValueError('%s does not hold a JSON object' % path)
+        return config
+    except FileNotFoundError:
         return {}
+    except ValueError as exc:
+        if strict:
+            raise ValueError('%s is damaged, fix or remove it first (%s)' % (path, exc))
+    except OSError:
+        if strict:
+            raise
+    return {}
 
 
 def save_config(data, path=CONFIG_PATH_DEFAULT):
@@ -345,11 +385,18 @@ def signal_service(sig, pid_file=PID_FILE_DEFAULT):
     try:
         with open(pid_file, 'r') as fh:
             pid = int(fh.read())
-    except (IOError, OSError, ValueError):
+        if pid <= 1:
+            return -1  # 0 and negative pids address process groups
+        # The CLI runs as the daemon's own user; sudo + PAM cost ~1 s on a Zero W.
+        os.kill(pid, getattr(signal, sig))
+        return 0
+    except PermissionError:
+        pass  # the desktop app runs as the desktop user: sudoers allows it these signals
+    except (OSError, ValueError):
         return -1
     # No shell: pid is validated as int, args passed directly to sudo/kill.
     with open(os.devnull, 'wb') as devnull:
-        return subprocess.call(['sudo', '-n', 'kill', '-' + sig, str(pid)],
+        return subprocess.call(['sudo', '-n', '-u', 'pijuice', 'kill', '-' + sig, str(pid)],
                                stdout=devnull, stderr=devnull, timeout=10)
 
 
@@ -444,7 +491,7 @@ class PiJuiceService(object):
 
     def save_sections(self, **sections):
         """Commit several sections in one atomic write and one service reload."""
-        config = load_config(self.config_path)
+        config = load_config(self.config_path, strict=True)
         for section, value in sections.items():
             config[section] = copy.deepcopy(value)
         save_config(config, self.config_path)
@@ -607,9 +654,10 @@ class PiJuiceService(object):
         config = _unwrap(pj.config.GetLedConfiguration(led), 'GetLedConfiguration')
         return _scale_led(config, self.get_led_white(led), to_device=False)
 
-    def set_led_config(self, led, config):
+    def set_led_config(self, led, config, white=None):
+        """*white* overrides the saved white point (to preview an unsaved one)."""
         pj = self._require()
-        return _unwrap(pj.config.SetLedConfiguration(led, _scale_led(config, self.get_led_white(led), to_device=True)),
+        return _unwrap(pj.config.SetLedConfiguration(led, _scale_led(config, white or self.get_led_white(led), to_device=True)),
                        'SetLedConfiguration')
 
     # ── battery domain ───────────────────────────────────────────────────────
@@ -741,7 +789,10 @@ class PiJuiceService(object):
     def _remember_wakeup(self, **fields):
         """Keep the wanted alarm on disk: the HAT forgets it after a full battery
         drain, and the daemon re-arms it from here at start (upstream #1035)."""
-        config = load_config(self.config_path)
+        try:
+            config = load_config(self.config_path, strict=True)
+        except (OSError, ValueError) as exc:
+            raise PiJuiceError('Set on the device, but not saved for restore: %s' % exc, 'config')
         wanted = config.setdefault('wakeup_alarm', {})
         wanted.update(fields)
         # The restore needs both halves; one UI action sets only one of them
@@ -778,13 +829,18 @@ class PiJuiceService(object):
         if signal_service('SIGUSR1', self.pid_file) == 0:
             time.sleep(FLASH_QUIESCE_S)  # let a daemon iteration already on the bus finish
         try:
-            run = subprocess.run(['pijuiceboot', format(addr, 'x'), bin_file, str(bus)],
-                                 capture_output=True, text=True, timeout=FLASH_TIMEOUT_S)
+            # Own session and a file, not a pipe: Ctrl-C, Ctrl-Z, a dropped SSH link or
+            # the death of the UI must not stop the flasher halfway through the MCU.
+            with tempfile.TemporaryFile('w+', errors='replace') as log:
+                run = subprocess.run(['pijuiceboot', format(addr, 'x'), bin_file, str(bus)], stdin=subprocess.DEVNULL,
+                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True, timeout=FLASH_TIMEOUT_S)
+                log.seek(0)
+                output = log.read()
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise PiJuiceError(str(exc), 'pijuiceboot')
         finally:
             signal_service('SIGUSR2', self.pid_file)
         if run.returncode:
-            tail = ' | '.join(line for line in run.stdout.splitlines()[-3:] if line.strip())
+            tail = ' | '.join(line for line in output.splitlines()[-3:] if line.strip())
             raise PiJuiceError('%s (%s)' % (firmware_error(run.returncode), tail or 'no output'), 'firmware')
         return 0
