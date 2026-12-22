@@ -17,7 +17,8 @@ fi
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
 	rm -f /usr/lib/python3/dist-packages/__pycache__/pijuice.cpython-*.pyc \
 		/usr/lib/python3/dist-packages/__pycache__/pijuice_service.cpython-*.pyc \
-		/usr/lib/python3/dist-packages/__pycache__/pijuice_battery.cpython-*.pyc
+		/usr/lib/python3/dist-packages/__pycache__/pijuice_battery.cpython-*.pyc \
+		/usr/lib/python3/dist-packages/__pycache__/pijuice_tui.cpython-*.pyc
 fi
 
 # Unregister the pijuice_power DKMS module (built in postinst).
