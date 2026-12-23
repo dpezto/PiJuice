@@ -268,6 +268,10 @@ with a hint instead of waiting. `pijuice_cli --status` prints battery, power
 input, load, charge limit, recent battery sessions and low-battery warnings;
 `--json` gives the same for scripts.
 
+`pijuice_cli` runs as the `pijuice` user through a setuid wrapper that only
+members of the `pijuice` group may execute. The package adds the desktop user to
+that group; log out and in once after the first install.
+
 Keys, the same on every screen (`?` shows this table in the app):
 
 | Action | Keys | With vim keybindings |
@@ -276,18 +280,19 @@ Keys, the same on every screen (`?` shows this table in the app):
 | first / last row, page | Home / End, PgUp / PgDn | `gg` / `G`, `ctrl-u` / `ctrl-d` |
 | previous / next field in the row | Left / Right (Tab / Shift-Tab continue into the next row) | `h` / `l`, `b` / `w` |
 | first / last field in the row | | `0` / `$` |
-| at the row's start Left goes back; at its end Right opens the focused `›` entry | Left / Right | `h` / `l` |
+| at the row's start Left goes back (never quits); at its end Right opens the focused `›` entry | Left / Right | `h` / `l` |
 | press, toggle, pick | Enter, Space | |
-| back | Esc, Backspace, `q` (`q` at the main menu quits) | |
+| back | Esc, Backspace, `q` (Esc and `q` at the main menu quit) | |
 | quit | F10, `Q` (asks when drafts exist) | |
 | apply / discard / reload service | F5 / F6 / F8 | |
-| in a text field | Left/Right/Home/End move the cursor, Esc leaves it | NORMAL: `0` `$` `b` `w` `e` move the cursor by word (nvim-spider words: camelCase and snake_case parts count, punctuation only when it stands alone), `x` deletes, `d`/`c` + motion (`dw`, `de`, `db`, `d0`, `d$`, `dd`, `cw` …) delete or change, `D`/`C` to the end, `i` `a` `I` `A` enter INSERT, nothing else edits; Esc returns to NORMAL |
+| in a text field | Left/Right/Home/End move the cursor, Esc leaves it | NORMAL: `h` `l` move the cursor, `0` `$` `b` `w` `e` move it by word (nvim-spider words: camelCase and snake_case parts count, punctuation only when it stands alone), `x` deletes, `d`/`c` + motion (`dw`, `de`, `db`, `d0`, `d$`, `dd`, `cw` …) delete or change, `D`/`C` to the end, `i` `a` `I` `A` enter INSERT, nothing else edits; Esc returns to NORMAL |
 
 Entries that open another screen are drawn as `Name ›`; buttons that act keep
 their `[ ]`. The header shows where you are, e.g. `PiJuice HAT Configuration ›
 Buttons › Button SW1`; going back returns to the row you came from. The footer
-shows a notice for a few seconds (errors longer) and, with vim keybindings on,
-the NORMAL/INSERT mode.
+shows a notice for a few seconds (errors longer), `↑↓ more` when the screen
+continues beyond the window and, with vim keybindings on, the NORMAL/INSERT mode.
+Dialogs start on **No**.
 Returning to the menu keeps drafts; saving a JSON section does not save another
 section's unfinished edits. Numeric errors remain editable and are never silently
 clamped. Custom battery profiles validate representable values before writing.
@@ -704,7 +709,7 @@ To launch the PiJuice CLI simply open up the Terminal or from the command line t
 `pijuice_cli`
 
 **Note:** Previous versions before v1.4 must run `pijuice_cli.py`
-**Note:** 'pijuice_cli' must be run as user Pi
+**Note:** `pijuice_cli` must be run by a member of the `pijuice` group
 
 ![pijuice cli](https://user-images.githubusercontent.com/1878314/64280401-f23a1b00-cf48-11e9-9a3f-21e7211a72e1.png)
 

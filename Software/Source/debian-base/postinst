@@ -41,7 +41,9 @@ chmod 770 /var/lib/pijuice
 chmod 660 /var/lib/pijuice/pijuice_config.JSON
 # Set owner and suid permission for our pijuice_cli wrapper
 chown pijuice:pijuice /usr/bin/pijuice_cli32 /usr/bin/pijuice_cli64
-chmod 4755 /usr/bin/pijuice_cli32 /usr/bin/pijuice_cli64
+# Group pijuice only, like the config and the desktop app: the menu can cut power,
+# flash the HAT and choose scripts the service runs.
+chmod 4750 /usr/bin/pijuice_cli32 /usr/bin/pijuice_cli64
 chown pijuice:pijuice /usr/bin/pijuice_cli.py
 
 # Link to pijuice_cli and pijuiceboot for current architecture
@@ -128,7 +130,8 @@ modprobe pijuice_power || { echo "pijuice-base: modprobe pijuice_power failed" >
 # __pycache__, so stale or missing .pyc meant compiling them in memory on every
 # start (~2.5 MB more RSS on a Pi Zero W).
 python3 -m compileall -q /usr/lib/python3/dist-packages/pijuice.py \
-	/usr/lib/python3/dist-packages/pijuice_service.py /usr/lib/python3/dist-packages/pijuice_battery.py || true
+	/usr/lib/python3/dist-packages/pijuice_service.py /usr/lib/python3/dist-packages/pijuice_battery.py \
+	/usr/lib/python3/dist-packages/pijuice_tui.py || true
 # Pick up a changed unit file and the new daemon.
 systemctl daemon-reload
 systemctl restart pijuice.service

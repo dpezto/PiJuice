@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SOURCE), str(SOURCE / 'src')]
-import pijuice_cli as cli
+import pijuice_cli as entry
+import pijuice_tui as cli
 import pijuice_service
 from pijuice_service import PiJuiceService
 import urwid
@@ -159,9 +160,11 @@ class CliTests(unittest.TestCase):
         cli.main_menu()
         cli.item_chosen('Buttons')
         cli._active_tab.configure_sw(None, 'SW2')
-        self.click('Apply settings')
+        cli._active_tab.current_config['SW2'] = dict(cli._active_tab.current_config['SW2'], PRESS={'function': 'SYS_FUNC_HALT', 'parameter': 0})
+        with patch.object(pijuice_service, 'notify_service', return_value=0):
+            self.click('Apply settings')
         self.assertEqual(cli._screen_title(), 'Button SW2')
-        self.assertEqual(self.config.SetButtonConfiguration.call_count, 3)
+        self.assertEqual([c.args[0] for c in self.config.SetButtonConfiguration.call_args_list], ['SW2'])  # only what changed
         cli.main_menu()
 
     def test_nested_back_and_menu_preserve_led_draft(self):
@@ -513,9 +516,48 @@ class CliTests(unittest.TestCase):
         self.assertFalse(cli._in_dialog)
         self.assertTrue(cli._dirty)
 
+    def press(self, *keys):
+        """Deliver *keys* in one read, as a slow SSH link does."""
+        size = (80, 24)
+        cli.loop.process_input = lambda ks: [cli.frame.keypress(size, k) for k in ks]
+        cli.frame.render(size, focus=True)
+        cli.loop.process_input(cli.input_filter(list(keys), []))
+        cli.frame.render(size, focus=True)
+
+    def test_dialogs_start_on_no(self):
+        yes, no = Mock(), Mock()
+        cli.confirmation_dialog('Really?', next=yes, nextno=no, single_option=False)
+        self.press('enter')
+        yes.assert_not_called()
+        no.assert_called_once()
+
+    def test_keys_that_arrive_together_each_see_the_new_focus(self):
+        self.press('down', 'down', 'down', 'right')
+        self.assertIsInstance(cli._active_tab, cli.LEDTab)
+
+    def test_left_and_backspace_never_quit_from_the_menu(self):
+        with patch.object(cli, 'exit_program') as quit_:
+            self.press('left', 'backspace')
+            quit_.assert_not_called()
+
+    def test_number_fields_take_zero_and_a_minus_sign(self):
+        for kind, keys, text in ((cli.IntEdit, '0', '0'), (cli.IntEdit, '-5', '-5'), (cli.FloatEdit, '0.5', '0.5')):
+            edit = kind('')
+            for key in keys:
+                self.assertIsNone(edit.keypress((20,), key))
+            self.assertEqual(edit.edit_text, text)
+
+    def test_system_task_blocks_a_halt_delay_below_the_minimum(self):
+        task = {'enabled': True, 'ext_halt_power_off': {'enabled': True, 'period': 10}}
+        self.assertTrue(cli.SystemTaskTab.problem(task))
+        task['ext_halt_power_off']['period'] = 30
+        self.assertFalse(cli.SystemTaskTab.problem(task))
+        task['ext_halt_power_off'] = {'enabled': False, 'period': ''}   # a check that is off cannot block
+        self.assertFalse(cli.SystemTaskTab.problem(task))
+
 
 class NonInteractiveTests(unittest.TestCase):
-    SCRIPT = str(Path(cli.__file__))
+    SCRIPT = str(Path(entry.__file__))
 
     def run_cli(self, *args):
         import os, subprocess
@@ -540,8 +582,8 @@ class NonInteractiveTests(unittest.TestCase):
             'charge': 41, 'voltage': 3790, 'temperature': None, 'condition': 'No battery faults reported',
             'policy': {'enabled': True, 'limit': 80, 'resume': 75}, 'health': 'Recent battery sessions:'}
         svc.get_io_voltage.return_value, svc.get_io_current.return_value = 5020, 1465
-        report = cli.status_report(svc)
-        text = cli.status_text(report)
+        report = entry.status_report(svc)
+        text = entry.status_text(report)
         self.assertIn('Battery: 41% · 3790 mV · On battery · ?', text)
         self.assertIn('Power input: Weak', text)
         self.assertIn('load 1465 mA', text)
@@ -549,7 +591,7 @@ class NonInteractiveTests(unittest.TestCase):
         self.assertIn('! Low charge will never fire', text)
         self.assertEqual(json.loads(json.dumps(report, default=str))['io_current_ma'], 1465)
         report['status']['powerInput'] = 'PRESENT'  # typhon: paused at the 80% limit
-        self.assertIn('41% · 3790 mV · Not charging', cli.status_text(report))
+        self.assertIn('41% · 3790 mV · Not charging', entry.status_text(report))
 
 
 if __name__ == '__main__': unittest.main()

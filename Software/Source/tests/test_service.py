@@ -67,13 +67,18 @@ class ServiceTests(unittest.TestCase):
 
     def test_flash_pauses_daemon_and_reports_flasher_output(self):
         signals = []
-        run = SimpleNamespace(returncode=256 - 9, stdout='Page 12 programmed successfully\nverify failed 11\n')
+        run = SimpleNamespace(returncode=256 - 9)
+
+        def flash(_argv, stdout, **_kwargs):
+            stdout.write('Page 12 programmed successfully\nverify failed 11\n')
+            return run
         with patch.object(svc, 'signal_service', side_effect=lambda sig, _pid: signals.append(sig)), \
-             patch.object(svc.subprocess, 'run', return_value=run) as popen:
+             patch.object(svc.subprocess, 'run', side_effect=flash) as popen:
             with self.assertRaisesRegex(PiJuiceError, 'PAGE_VERIFY_ERROR.*verify failed 11'):
                 self.service.flash_firmware(str(self.image))
             self.assertEqual(signals, ['SIGUSR1', 'SIGUSR2'])
             self.assertEqual(popen.call_args.args[0], ['pijuiceboot', '14', str(self.image), '1'])
+            self.assertTrue(popen.call_args.kwargs['start_new_session'])  # out of reach of Ctrl-C and SIGHUP
             run.returncode = 0
             self.assertEqual(self.service.flash_firmware(str(self.image)), 0)
         with patch.object(svc.subprocess, 'run') as popen:
@@ -137,6 +142,36 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len(low_energy_warnings(off)), 2)
         no_action = dict(both, system_events={})
         self.assertIn('no action', low_energy_warnings(no_action)[0])
+
+    def test_a_damaged_config_is_never_overwritten(self):
+        path = Path(self.service.config_path)
+        for damaged in ('{"system_task": {"enabled": true},}', '[]'):
+            path.write_text(damaged)
+            with self.assertRaises(ValueError):
+                self.service.save_sections(system_events={})
+            self.assertEqual(path.read_text(), damaged)
+
+    def test_signal_goes_direct_and_uses_sudo_only_when_refused(self):
+        pid = Path(self.tmp.name, 'pid')
+        with patch.object(svc.os, 'kill') as kill, patch.object(svc.subprocess, 'call', return_value=0) as call:
+            for bad in ('0', '-1', '1', 'x'):
+                pid.write_text(bad)
+                self.assertEqual(svc.signal_service('SIGHUP', str(pid)), -1)
+            kill.assert_not_called()
+            pid.write_text('4242')
+            self.assertEqual(svc.signal_service('SIGHUP', str(pid)), 0)
+            call.assert_not_called()
+            kill.side_effect = PermissionError
+            svc.signal_service('SIGHUP', str(pid))
+            self.assertEqual(call.call_args.args[0], ['sudo', '-n', '-u', 'pijuice', 'kill', '-SIGHUP', '4242'])
+
+    def test_script_problem_names_what_the_service_rejects(self):
+        script = Path(self.tmp.name, 'run.sh')
+        self.assertIn('No such file', svc.script_problem(str(script)))
+        script.write_text('#!/bin/sh')
+        script.chmod(0o644)
+        self.assertIn('executable', svc.script_problem(str(script)))
+        self.assertIn('spaces', svc.script_problem('/a b.sh'))
 
 
 if __name__ == '__main__':
