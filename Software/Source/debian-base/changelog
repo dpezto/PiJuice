@@ -1,3 +1,15 @@
+pijuice-base (1.14.0) unstable; urgency=low
+
+  * viewfinder: keep cage alive and toggle the camera over a FIFO
+  * viewfinder: dim the low-battery LED and light it with the banner
+  * viewfinder: add SW2 snapshot/darkroom scripts, D2 LED daemon, and remote
+    stream yield
+  * security: stop the setuid wrapper from running the caller's code
+  * cli: repair menu navigation and split it from the entry point
+  * cli: harden the setuid wrapper and repair TUI navigation (#1)
+
+ -- Dai López <dpezto@gmail.com>  Tue, 22 Dec 2026 18:09:01 -0600
+
 pijuice-base (1.13.1) unstable; urgency=low
 
   * battery: name only out-of-range discharges in the capacity hint

@@ -1,3 +1,20 @@
+## Version 1.14.0
+
+### Features
+
+- **viewfinder:** add SW2 snapshot/darkroom scripts, D2 LED daemon, and remote stream yield
+
+### Fixes
+
+- **viewfinder:** dim the low-battery LED and light it with the banner
+- **security:** stop the setuid wrapper from running the caller's code
+- **cli:** repair menu navigation and split it from the entry point
+- **cli:** harden the setuid wrapper and repair TUI navigation (#1)
+
+### Performance
+
+- **viewfinder:** keep cage alive and toggle the camera over a FIFO
+
 ## Version 1.13.1
 
 ### Fixes
